@@ -16,6 +16,7 @@ async function request(url,opts={},auth=true){const headers={Accept:'application
 function platform(n){n=n.toLowerCase();return /mobile/.test(n)?'Android Mobile':/ipad/.test(n)?'iPad':/iphone/.test(n)?'iPhone':/\.msix$|\.exe$|\.msi$/.test(n)?'Windows':/tv|box/.test(n)?'Android TV / TV BOX':'غير محدد'}
 async function assets(auth){const r=await request(api+'/releases/tags/v1.0',{},auth);let list=[];for(let p=1;p<=20;p++){const a=await request(api+'/releases/'+r.id+'/assets?per_page=100&page='+p,{},auth);list.push(...a);if(a.length<100)return {r,list}}throw Error('Too many assets')}
 function row(a,admin){const d=document.createElement('div');d.className='dcRow';const label=document.createElement('span');label.textContent=a.name+' — '+platform(a.name)+' — '+(a.size/1048576).toFixed(1)+' MB';d.append(label);const link=document.createElement('a');link.href=a.browser_download_url;link.textContent='تحميل';link.className='dcBtn';d.append(link);if(admin&&!protectedNames.has(a.name.toLowerCase())){const b=document.createElement('button');b.textContent='حذف';b.onclick=()=>run(async()=>{if(!confirm('حذف نهائي: '+a.name+' ؟'))return;await request(api+'/releases/assets/'+a.id,{method:'DELETE'});await refresh()});d.append(b)}return d}
+async function verifyUpload(name,size,attempts=8){let last='لم يظهر الملف بعد';for(let i=0;i<attempts;i++){if(i)await new Promise(r=>setTimeout(r,Math.min(8000,1500*i)));try{const {list}=await assets(true);const a=list.find(a=>a.name===name);if(a&&a.state==='uploaded'&&Number(a.size)===size&&a.browser_download_url)return a;last=a?'حالة الملف: '+a.state+'، الحجم: '+a.size:'لم يظهر الملف بعد'}catch(e){last=e.message}}throw Error(last)}
 async function refresh(){const {r,list}=await assets(true);release=r;$('dcList').replaceChildren(...list.map(a=>row(a,true)));status('تم تحديث القائمة')}
 async function run(fn){if(busy)return;busy=true;try{await fn()}catch(e){status('تعذر التنفيذ: '+e.message)}finally{busy=false}}
 $('dcLogin').onclick=()=>run(async()=>{token=$('dcToken').value.trim();$('dcToken').value='';try{const u=await request('https://api.github.com/user');if(u.login.toLowerCase()!=='abosaif4k')throw Error('الحساب غير مطابق');await refresh();$('dcAuth').hidden=true;$('dcTools').hidden=false}catch(e){token='';throw e}});
@@ -40,15 +41,15 @@ $('dcUpload').onclick=()=>run(async()=>{
  const name='test-'+f.name.replace(/[^a-zA-Z0-9._-]/g,'-');
  if(!confirm('رفع تجريبي عام: '+name+'\n'+mb(f.size)+' MB'))return;
  $('dcUpload').disabled=true;$('dcFile').disabled=true;$('dcTransfer').hidden=false;
- try{const current=await assets(true);release=current.r;const duplicate=current.list.find(a=>a.name.toLowerCase()===name.toLowerCase());if(duplicate){if(duplicate.state==='starter'&&confirm('يوجد رفع غير مكتمل بنفس الاسم. حذف الجزء غير المكتمل وإعادة الرفع؟')){await request(api+'/releases/assets/'+duplicate.id,{method:'DELETE'})}else throw Error('الاسم موجود مسبقاً. غيّر اسم الملف أو حدّث القائمة؛ لم يتم استبدال أي ملف.');}
+ try{const current=await assets(true);release=current.r;const duplicate=current.list.find(a=>a.name.toLowerCase()===name.toLowerCase());if(duplicate&&duplicate.state==='uploaded'&&Number(duplicate.size)===f.size){$('dcProgress').value=100;$('dcHint').textContent='يوجد ملف مكتمل بنفس الاسم والحجم؛ لم يُرفع مجدداً.';await refresh();return;}if(duplicate){if(duplicate.state==='starter'&&confirm('يوجد رفع غير مكتمل بنفس الاسم. حذف الجزء غير المكتمل وإعادة الرفع؟')){await request(api+'/releases/assets/'+duplicate.id,{method:'DELETE'})}else throw Error('الاسم موجود مسبقاً. غيّر اسم الملف أو حدّث القائمة؛ لم يتم استبدال أي ملف.');}
  status('جارٍ الرفع، لا تغلق الصفحة');$('dcHint').textContent='جارٍ إرسال الملف...';
  const url='https://uploads.github.com/repos/'+repo+'/releases/'+release.id+'/assets?name='+encodeURIComponent(name);
- const uploaded=await uploadFile(url,f);
- const verified=await request(api+'/releases/assets/'+uploaded.id);
- if(verified.state!=='uploaded'||verified.size!==f.size||!verified.browser_download_url)throw Error('لم يتم تأكيد اكتمال الملف. حدّث القائمة قبل إعادة المحاولة.');
+ let uploadError=null;try{await uploadFile(url,f)}catch(e){uploadError=e;}
+ $('dcHint').textContent='جارٍ التحقق من قائمة GitHub؛ يرجى الانتظار...';
+ let verified;try{verified=await verifyUpload(name,f.size)}catch(e){throw Error((uploadError?uploadError.message+' | ':'')+'تعذر تأكيد الملف: '+e.message)}
  $('dcProgress').value=100;$('dcHint').textContent='تم التحقق من اكتمال الملف بنجاح';$('dcFile').value='';
  try{await refresh();status('تم رفع الملف والتحقق منه: '+verified.name)}catch(e){status('تم رفع الملف والتحقق منه، لكن تعذر تحديث القائمة: '+e.message)}
- }catch(e){$('dcHint').textContent='لم يكتمل التأكيد. يمكن إعادة المحاولة بعد تحديث القائمة.';throw e}finally{$('dcUpload').disabled=false;$('dcFile').disabled=false;$('dcCancel').disabled=true}
+ }catch(e){$('dcHint').textContent=e.message;throw e}finally{$('dcUpload').disabled=false;$('dcFile').disabled=false;$('dcCancel').disabled=true}
 });
 async function route(){const h=location.hash;$('dcAdmin').hidden=h!=='#admin';$('dcTest').hidden=h!=='#test';if(h!=='#admin'&&!busy){token='';release=null;$('dcList').replaceChildren();$('dcTools').hidden=true;$('dcAuth').hidden=false}if(h==='#test'){try{const {list}=await assets(false);$('dcTestList').replaceChildren(...list.filter(a=>a.name.startsWith('test-')&&a.state==='uploaded').map(a=>row(a,false)))}catch(e){$('dcTestList').textContent='تعذر جلب الملفات'}}}window.addEventListener('hashchange',route);route();
 })();
